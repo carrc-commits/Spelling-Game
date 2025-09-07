@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Spelling Word Builder</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Bungee+Spice&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f0f4f8;
+            color: #1e293b;
+        }
+        .container {
+            max-width: 900px;
+        }
+        .title-font {
+            font-family: 'Bungee Spice', sans-serif;
+            text-shadow: 2px 2px #facc15;
+        }
+        .draggable-letter {
+            cursor: grab;
+            transition: transform 0.2s ease, box-shadow 0.2s ease;
+        }
+        .draggable-letter:active {
+            cursor: grabbing;
+            transform: scale(1.1);
+            box-shadow: 0 4px 15px rgba(0,0,0,0.2);
+        }
+        .drop-zone {
+            transition: background-color 0.2s ease;
+        }
+        .drop-zone.dragover {
+            background-color: #facc15;
+        }
+        .user-id-text {
+            word-wrap: break-word;
+        }
+        .word-input-container {
+            max-height: 200px;
+            overflow-y: auto;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 flex items-center justify-center min-h-screen p-4 md:p-8">
+    <div class="container bg-white p-6 md:p-10 rounded-3xl shadow-2xl w-full">
+        <h1 class="text-4xl md:text-5xl font-extrabold text-center mb-6 title-font text-purple-600">Spelling Challenge!</h1>
+        <div class="text-center mb-6">
+            <p class="text-xl font-semibold text-gray-700">Can you spell the word?</p>
+            <p class="text-xs text-gray-500 mt-2 user-id-text">
+                User ID: <span id="userIdDisplay">Loading...</span>
+            </p>
+        </div>
+
+        <!-- Game Interface -->
+        <div id="game-section" class="flex flex-col items-center">
+            <div id="feedback" class="text-xl font-bold mb-4 rounded-full py-2 px-6"></div>
+            <div id="drop-zone-container" class="flex flex-wrap justify-center items-center gap-2 md:gap-4 mb-6"></div>
+            <div id="letters-container" class="flex flex-wrap justify-center items-center gap-2 md:gap-4 mb-6"></div>
+            <button id="next-word-btn" class="hidden bg-green-500 text-white font-bold py-3 px-8 rounded-full shadow-lg hover:bg-green-600 transition-colors duration-200">Next Word</button>
+            <div class="text-lg font-bold mt-4 text-gray-700">Score: <span id="score-display">0</span></div>
+        </div>
+
+        <hr class="my-8 border-gray-300">
+
+        <!-- Custom Word List Section -->
+        <div class="flex flex-col items-center">
+            <h2 class="text-2xl font-bold mb-4 text-purple-500">Add Your Own Words!</h2>
+            <div class="flex w-full max-w-lg mb-4">
+                <input type="text" id="word-input" placeholder="Enter word and press Enter" class="flex-grow p-3 rounded-l-2xl border-2 border-gray-300 focus:outline-none focus:border-blue-400">
+                <button id="add-word-btn" class="bg-blue-500 text-white font-bold py-3 px-6 rounded-r-2xl shadow-md hover:bg-blue-600 transition-colors duration-200">Add</button>
+            </div>
+            <div id="word-list-container" class="word-input-container w-full max-w-lg bg-gray-50 p-4 rounded-2xl shadow-inner">
+                <p id="word-list-placeholder" class="text-center text-gray-400 italic">No custom words yet. Add some to get started!</p>
+                <ul id="custom-word-list" class="flex flex-wrap gap-2 justify-center"></ul>
+            </div>
+            <p class="text-sm text-gray-500 mt-4 text-center">Your words will be saved for next time!</p>
+        </div>
+
+        <!-- Custom Alert/Modal -->
+        <div id="modal" class="fixed inset-0 bg-gray-800 bg-opacity-75 flex items-center justify-center hidden">
+            <div class="bg-white p-8 rounded-2xl shadow-xl text-center max-w-sm">
+                <h3 id="modal-title" class="text-2xl font-bold mb-4"></h3>
+                <p id="modal-message" class="text-gray-700 mb-6"></p>
+                <button id="modal-close-btn" class="bg-blue-500 text-white font-bold py-2 px-6 rounded-full hover:bg-blue-600 transition-colors">OK</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, onSnapshot, collection, query, addDoc, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // Set log level for Firestore debugging
+        setLogLevel('debug');
+
+        let db;
+        let auth;
+        let userId;
+        const defaultWords = ['succeed', 'necessary', 'separate', 'definitely', 'receive', 'government', 'cemetery', 'calendar', 'grateful', 'conscience'];
+        let words = [...defaultWords];
+        let currentWord;
+        let score = 0;
+        let completedWords = [];
+        let isAuthReady = false;
+
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        const lettersContainer = document.getElementById('letters-container');
+        const dropZoneContainer = document.getElementById('drop-zone-container');
+        const nextWordBtn = document.getElementById('next-word-btn');
+        const scoreDisplay = document.getElementById('score-display');
+        const feedbackDisplay = document.getElementById('feedback');
+        const userIdDisplay = document.getElementById('userIdDisplay');
+        const wordInput = document.getElementById('word-input');
+        const addWordBtn = document.getElementById('add-word-btn');
+        const customWordList = document.getElementById('custom-word-list');
+        const wordListPlaceholder = document.getElementById('word-list-placeholder');
+
+        const modal = document.getElementById('modal');
+        const modalTitle = document.getElementById('modal-title');
+        const modalMessage = document.getElementById('modal-message');
+        const modalCloseBtn = document.getElementById('modal-close-btn');
+
+        function showModal(title, message) {
+            modalTitle.textContent = title;
+            modalMessage.textContent = message;
+            modal.classList.remove('hidden');
+        }
+
+        modalCloseBtn.addEventListener('click', () => {
+            modal.classList.add('hidden');
+        });
+
+        // Initialize Firebase
+        if (Object.keys(firebaseConfig).length > 0) {
+            try {
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        userIdDisplay.textContent = userId;
+                        isAuthReady = true;
+                        console.log("Authenticated with userId:", userId);
+                        
+                        // Add a small delay to ensure all permissions are fully set
+                        setTimeout(async () => {
+                            try {
+                                await loadUserData();
+                                await loadCustomWords();
+                                newGame();
+                            } catch (e) {
+                                console.error("Error during delayed data load:", e);
+                                showModal("Error", "Failed to load game data after authentication.");
+                            }
+                        }, 50); // 50ms delay
+                    } else {
+                        // Sign in anonymously if no custom token is available
+                        await signInAnonymously(auth);
+                    }
+                });
+
+                if (initialAuthToken) {
+                    signInWithCustomToken(auth, initialAuthToken).catch(error => {
+                        console.error("Custom token sign-in failed:", error);
+                    });
+                }
+            } catch (e) {
+                console.error("Firebase initialization error:", e);
+                showModal("Error", "Failed to initialize Firebase. Game data will not be saved.");
+                newGame();
+            }
+        } else {
+            console.warn("Firebase config not found. Game data will not be saved.");
+            isAuthReady = false;
+            userIdDisplay.textContent = "Offline (no data saving)";
+            newGame();
+        }
+
+        async function loadUserData() {
+            if (!isAuthReady || !db || !userId) {
+                console.warn("Not ready to load user data. userId:", userId);
+                return;
+            }
+            try {
+                console.log("Attempting to load user data for:", userId);
+                const userDocRef = doc(db, 'artifacts', appId, 'users', userId, 'spelling_game', 'user_data');
+                onSnapshot(userDocRef, (doc) => {
+                    if (doc.exists()) {
+                        const data = doc.data();
+                        score = data.score || 0;
+                        completedWords = data.completedWords || [];
+                        updateScoreDisplay();
+                        console.log("User data loaded successfully.");
+                    } else {
+                        console.log("No user data found. Starting fresh.");
+                    }
+                });
+            } catch (e) {
+                console.error("Error loading user data:", e);
+            }
+        }
+
+        async function saveUserData() {
+            if (!isAuthReady || !db || !userId) return;
+            try {
+                const userDocRef = doc(db, 'artifacts', appId, 'users', userId, 'spelling_game', 'user_data');
+                await setDoc(userDocRef, {
+                    score: score,
+                    completedWords: completedWords
+                }, { merge: true });
+                console.log("User data saved.");
+            } catch (e) {
+                console.error("Error saving user data:", e);
+            }
+        }
+
+        async function loadCustomWords() {
+            if (!isAuthReady || !db || !userId) {
+                console.warn("Not ready to load custom words. userId:", userId);
+                return;
+            }
+            try {
+                console.log("Attempting to load custom words for:", userId);
+                const wordsDocRef = doc(db, 'artifacts', appId, 'users', userId, 'spelling_game', 'word_list');
+                const docSnap = await getDoc(wordsDocRef);
+                if (docSnap.exists()) {
+                    const data = docSnap.data();
+                    if (data.words && Array.isArray(data.words)) {
+                        words = [...defaultWords, ...data.words];
+                        renderCustomWords(data.words);
+                        console.log("Custom words loaded successfully.");
+                    }
+                } else {
+                    console.log("No custom words found.");
+                }
+            } catch (e) {
+                console.error("Error loading custom words:", e);
+            }
+        }
+
+        async function saveCustomWords(newWords) {
+            if (!isAuthReady || !db || !userId) return;
+            try {
+                const wordsDocRef = doc(db, 'artifacts', appId, 'users', userId, 'spelling_game', 'word_list');
+                await setDoc(wordsDocRef, { words: newWords }, { merge: true });
+                console.log("Custom words saved.");
+            } catch (e) {
+                console.error("Error saving custom words:", e);
+            }
+        }
+
+        function renderCustomWords(wordList) {
+            customWordList.innerHTML = '';
+            if (wordList.length > 0) {
+                wordListPlaceholder.classList.add('hidden');
+                wordList.forEach((word) => {
+                    const li = document.createElement('li');
+                    li.textContent = word;
+                    li.className = 'bg-blue-200 text-blue-800 py-1 px-3 rounded-full text-sm font-medium';
+                    customWordList.appendChild(li);
+                });
+            } else {
+                wordListPlaceholder.classList.remove('hidden');
+            }
+        }
+
+        wordInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                addWord();
+            }
+        });
+        addWordBtn.addEventListener('click', addWord);
+
+        function addWord() {
+            const newWord = wordInput.value.trim().toLowerCase();
+            if (newWord && !words.includes(newWord)) {
+                words.push(newWord);
+                if (isAuthReady) {
+                    const currentCustomWords = words.filter(word => !defaultWords.includes(word));
+                    saveCustomWords(currentCustomWords);
+                    renderCustomWords(currentCustomWords);
+                }
+                wordInput.value = '';
+                showModal("Success!", `"${newWord}" has been added to your word list.`);
+            } else if (words.includes(newWord)) {
+                showModal("Oops!", `"${newWord}" is already in the word list.`);
+            }
+            wordInput.value = '';
+        }
+
+        function shuffle(array) {
+            for (let i = array.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [array[i], array[j]] = [array[j], array[i]];
+            }
+            return array;
+        }
+
+        function newGame() {
+            // Filter out words that have already been completed
+            const availableWords = words.filter(word => !completedWords.includes(word));
+            
+            // If all words are completed, reset the game
+            if (availableWords.length === 0) {
+                completedWords = [];
+                saveUserData();
+                showModal("Game Over!", "You've spelled all the words! Starting over with a new challenge.");
+            }
+
+            const wordToSpell = availableWords[Math.floor(Math.random() * availableWords.length)];
+            if (!wordToSpell) {
+                showModal("Error", "Could not select a new word. Please add words to the list.");
+                return;
+            }
+            currentWord = wordToSpell.split('');
+            const shuffledLetters = shuffle([...currentWord]);
+
+            dropZoneContainer.innerHTML = '';
+            lettersContainer.innerHTML = '';
+            feedbackDisplay.textContent = '';
+            feedbackDisplay.className = 'text-xl font-bold mb-4 rounded-full py-2 px-6';
+            nextWordBtn.classList.add('hidden');
+
+            // Create drop zones
+            currentWord.forEach((letter, index) => {
+                const dropZone = document.createElement('div');
+                dropZone.className = 'drop-zone flex items-center justify-center w-12 h-12 md:w-16 md:h-16 rounded-xl bg-gray-300 border-2 border-dashed border-gray-400 font-bold text-2xl';
+                dropZone.dataset.letter = letter;
+                dropZone.dataset.index = index;
+                dropZoneContainer.appendChild(dropZone);
+            });
+
+            // Create draggable letters
+            shuffledLetters.forEach((letter, index) => {
+                const draggableLetter = document.createElement('div');
+                draggableLetter.className = 'draggable-letter flex items-center justify-center w-12 h-12 md:w-16 md:h-16 rounded-xl bg-purple-500 text-white font-bold text-3xl shadow-md';
+                draggableLetter.textContent = letter.toUpperCase();
+                draggableLetter.draggable = true;
+                draggableLetter.dataset.letter = letter;
+                draggableLetter.dataset.originalIndex = index;
+                lettersContainer.appendChild(draggableLetter);
+            });
+        }
+
+        function updateScoreDisplay() {
+            scoreDisplay.textContent = score;
+        }
+
+        function checkCompletion() {
+            const dropZones = document.querySelectorAll('.drop-zone');
+            let spelledWord = '';
+            let correct = true;
+            dropZones.forEach(zone => {
+                const letter = zone.querySelector('.draggable-letter');
+                if (letter) {
+                    spelledWord += letter.dataset.letter;
+                } else {
+                    correct = false; // Not all letters are in place
+                }
+            });
+
+            if (correct) {
+                const wordString = currentWord.join('');
+                if (spelledWord === wordString) {
+                    feedbackDisplay.textContent = 'Correct!';
+                    feedbackDisplay.classList.add('bg-green-200', 'text-green-800');
+                    score++;
+                    completedWords.push(wordString);
+                    saveUserData();
+                    updateScoreDisplay();
+                    nextWordBtn.classList.remove('hidden');
+                } else {
+                    feedbackDisplay.textContent = 'Incorrect, try again.';
+                    feedbackDisplay.classList.add('bg-red-200', 'text-red-800');
+                    // Reset the current word layout
+                    setTimeout(() => {
+                        dropZoneContainer.innerHTML = '';
+                        lettersContainer.innerHTML = '';
+                        newGame();
+                    }, 1000);
+                }
+            }
+        }
+
+        // Drag and drop events
+        lettersContainer.addEventListener('dragstart', (e) => {
+            e.dataTransfer.setData('text/plain', e.target.dataset.letter);
+            e.target.classList.add('opacity-50');
+            setTimeout(() => {
+                e.target.style.display = 'none';
+            }, 0);
+        });
+
+        lettersContainer.addEventListener('dragend', (e) => {
+            e.target.classList.remove('opacity-50');
+            e.target.style.display = '';
+        });
+
+        dropZoneContainer.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            const dropZone = e.target.closest('.drop-zone');
+            if (dropZone) {
+                dropZone.classList.add('dragover');
+            }
+        });
+
+        dropZoneContainer.addEventListener('dragleave', (e) => {
+            const dropZone = e.target.closest('.drop-zone');
+            if (dropZone) {
+                dropZone.classList.remove('dragover');
+            }
+        });
+
+        dropZoneContainer.addEventListener('drop', (e) => {
+            e.preventDefault();
+            const dropZone = e.target.closest('.drop-zone');
+            dropZone.classList.remove('dragover');
+            const letter = e.dataTransfer.getData('text/plain');
+
+            // Check if the drop zone is already filled
+            if (dropZone.querySelector('.draggable-letter')) {
+                return;
+            }
+
+            // Check if the dropped letter matches the target letter
+            if (dropZone.dataset.letter === letter) {
+                const droppedElement = document.querySelector(`.draggable-letter[data-letter="${letter}"]:not([data-in-place])`);
+                droppedElement.dataset.inPlace = 'true';
+                droppedElement.style.display = ''; // Make it visible again
+                droppedElement.classList.add('bg-green-500', 'cursor-default');
+                dropZone.appendChild(droppedElement);
+                checkCompletion();
+            } else {
+                showModal("Oops!", "That's not the right letter for that spot. Try another one!");
+                // Make the draggable element visible again
+                const droppedElement = document.querySelector(`.draggable-letter[data-letter="${letter}"]:not([data-in-place])`);
+                if (droppedElement) {
+                    droppedElement.style.display = '';
+                }
+            }
+        });
+
+        nextWordBtn.addEventListener('click', newGame);
+    </script>
+</body>
+</html>
